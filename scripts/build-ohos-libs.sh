@@ -42,7 +42,10 @@ prepare_td_source() {
   mkdir -p "$BUILD_ROOT"
   if [[ ! -d "$TD_SRC/.git" ]]; then
     rm -rf "$TD_SRC"
-    git clone --depth 1 "$TD_REPO" "$TD_SRC"
+    # A blob-less clone keeps the history that git apply --3way needs to
+    # fetch patch base blobs; a shallow clone fails as soon as upstream moves
+    # a patched hunk.
+    git clone --filter=blob:none --no-checkout "$TD_REPO" "$TD_SRC"
   fi
   git -C "$TD_SRC" fetch --quiet origin "$TD_COMMIT"
   git -C "$TD_SRC" reset --hard HEAD >/dev/null
