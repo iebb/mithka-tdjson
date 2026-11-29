@@ -108,8 +108,11 @@ tdjson-android-arm64-v8a.zip
 tdjson-android-armeabi-v7a.zip
 tdjson-android-x86_64.zip
 tdjson-ios.xcframework.zip
+tdjson-linux-arm64.zip
 tdjson-linux-x64.zip
 tdjson-macos-universal.zip
+tdjson-ohos-arm64.zip
+tdjson-windows-arm64.zip
 tdjson-windows-x64.zip
 tdjson-manifest.json
 SHA256SUMS
@@ -122,9 +125,13 @@ release instead of replacing the original artifacts.
 
 ## HarmonyOS (OHOS) arm64
 
-`.github/workflows/build-ohos.yml` builds `tdjson` for HarmonyOS (ohos)
-arm64 in a digest-pinned OpenHarmony SDK container. It is manual and
-publishes an immutable, non-latest release tagged
+The sync workflow builds `tdjson-ohos-arm64.zip` with every other platform
+in a digest-pinned OpenHarmony SDK container, so each complete `tdlib-*`
+release carries it.
+
+`.github/workflows/build-ohos.yml` remains a manual HarmonyOS-only build
+for testing a specific TDLib ref. It publishes an immutable, non-latest
+release tagged
 `tdjson-ohos-<version>-<sha12>-mithka-<patch-sha12>-build-<build-sha12>-v<schema>`
 only when that exact source, patch set, build definition, and artifact
 schema do not already have a complete release, with these assets:

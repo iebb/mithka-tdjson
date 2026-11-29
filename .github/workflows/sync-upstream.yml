@@ -111,6 +111,7 @@ jobs:
             sha256sum scripts/build-ios-xcframework.sh
             sha256sum scripts/build-desktop-lib.sh
             sha256sum scripts/package-desktop-lib.sh
+            sha256sum scripts/build-ohos-libs.sh
           } | sha256sum | awk '{print $1}')"
           build_definition_short_sha="${build_definition_sha:0:12}"
           base_release_tag="tdlib-$tdlib_version-$UPSTREAM_SHORT_SHA-mithka-$patchset_short_sha-build-$build_definition_short_sha-v$ARTIFACT_SCHEMA_VERSION"
@@ -127,6 +128,7 @@ jobs:
               tdjson-linux-arm64.zip \
               tdjson-linux-x64.zip \
               tdjson-macos-universal.zip \
+              tdjson-ohos-arm64.zip \
               tdjson-windows-arm64.zip \
               tdjson-windows-x64.zip \
               tdjson-manifest.json \
@@ -418,9 +420,47 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
+  build-ohos:
+    name: HarmonyOS arm64
+    needs: [prepare, patch-preflight]
+    if: needs.prepare.outputs.should_build == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && inputs.validate_only != true
+    runs-on: ubuntu-latest
+    container:
+      # OpenHarmony SDK 6.0.2.642 command-line tools. The versioned tag and
+      # manifest digest pin the SDK and container identity; the digest is part
+      # of build_definition_sha via this file.
+      image: ghcr.io/niuhuan/harmony-next-flutter-pipeline-docker/image:6.0.2.642-3.35.7@sha256:2ec15fafd8f57ff74ea58e4ca934266eb11409169d39ef99b038be07db54e2a9
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends clang gperf libssl-dev zlib1g-dev zip make cmake ninja-build
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build tdjson HarmonyOS asset
+        env:
+          TD_COMMIT: ${{ needs.prepare.outputs.upstream_sha }}
+          TD_ENABLE_LTO: OFF
+        run: scripts/build-ohos-libs.sh
+
+      - name: Verify HarmonyOS asset
+        run: |
+          unzip -l dist/tdjson-ohos-arm64.zip
+          unzip -l dist/tdjson-ohos-arm64.zip | grep -q 'arm64-v8a/libtdjson.so'
+
+      - name: Upload HarmonyOS asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: tdjson-ohos-arm64
+          path: dist/tdjson-ohos-arm64.zip
+          if-no-files-found: error
+
   publish:
     name: Publish tdjson release
-    needs: [prepare, patch-preflight, build-android, build-ios, build-desktop]
+    needs: [prepare, patch-preflight, build-android, build-ios, build-desktop, build-ohos]
     if: needs.prepare.outputs.should_build == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && inputs.validate_only != true
     runs-on: ubuntu-latest
     permissions:
@@ -495,6 +535,7 @@ jobs:
               "tdjson-linux-arm64.zip",
               "tdjson-linux-x64.zip",
               "tdjson-macos-universal.zip",
+              "tdjson-ohos-arm64.zip",
               "tdjson-windows-arm64.zip",
               "tdjson-windows-x64.zip",
           }
@@ -513,6 +554,7 @@ jobs:
               "tdjson-linux-arm64.zip": {"libtdjson.so"},
               "tdjson-linux-x64.zip": {"libtdjson.so"},
               "tdjson-macos-universal.zip": {"libtdjson.dylib"},
+              "tdjson-ohos-arm64.zip": {"arm64-v8a/libtdjson.so"},
               "tdjson-windows-arm64.zip": {"tdjson.dll"},
               "tdjson-windows-x64.zip": {"tdjson.dll"},
           }
