@@ -1,5 +1,5 @@
 diff --git a/td/generate/scheme/td_api.tl b/td/generate/scheme/td_api.tl
-index 3da83fec8..c7fc92aca 100644
+index 3da83fec8..6352b5b2f 100644
 --- a/td/generate/scheme/td_api.tl
 +++ b/td/generate/scheme/td_api.tl
 @@ -3985,6 +3985,12 @@ foundMessages total_count:int32 messages:vector<message> next_offset:string = Fo
@@ -15,7 +15,17 @@ index 3da83fec8..c7fc92aca 100644
  //@description Contains a list of messages found by a public post search
  //@messages List of found public posts
  //@next_offset The offset for the next request. If empty, then there are no more results
-@@ -13458,6 +13464,15 @@ searchCallMessages offset:string limit:int32 only_missed:Bool = FoundMessages;
+@@ -11672,6 +11678,9 @@ phoneNumberCodeTypeConfirmOwnership hash:string = PhoneNumberCodeType;
+ //@description The user authorization state has changed @authorization_state New authorization state
+ updateAuthorizationState authorization_state:AuthorizationState = Update;
+ 
++//@description The server read position in the Following feed has advanced @position The new read position
++updateMithkaNewsFeedRead position:mithkaFeedPosition = Update;
++
+ //@description A new message was received; can also be an outgoing message @message The new message
+ updateNewMessage message:message = Update;
+ 
+@@ -13458,6 +13467,15 @@ searchCallMessages offset:string limit:int32 only_missed:Bool = FoundMessages;
  //@limit The maximum number of messages to be returned; up to 100
  searchOutgoingDocumentMessages query:string limit:int32 = FoundMessages;
  
@@ -32,10 +42,18 @@ index 3da83fec8..c7fc92aca 100644
  getPublicPostSearchLimits query:string = PublicPostSearchLimits;
  
 diff --git a/td/generate/scheme/telegram_api.tl b/td/generate/scheme/telegram_api.tl
-index cb0bf5510..493e3b205 100644
+index cb0bf5510..e0de49976 100644
 --- a/td/generate/scheme/telegram_api.tl
 +++ b/td/generate/scheme/telegram_api.tl
-@@ -823,6 +823,14 @@ channelParticipantsContacts#bb6ae88d q:string = ChannelParticipantsFilter;
+@@ -372,6 +372,7 @@ updateNotifySettings#bec268ef peer:NotifyPeer notify_settings:PeerNotifySettings
+ updateServiceNotification#ebe46819 flags:# popup:flags.0?true invert_media:flags.2?true inbox_date:flags.1?int type:string message:string media:MessageMedia entities:Vector<MessageEntity> = Update;
+ updatePrivacy#ee3b272a key:PrivacyKey rules:Vector<PrivacyRule> = Update;
+ updateUserPhone#5492a13 user_id:long phone:string = Update;
++updateReadFeed#74585fb1 flags:# filter_id:int max_position:FeedPosition unread_count:flags.0?int unread_muted_count:flags.0?int = Update;
+ updateReadHistoryInbox#9e84bc99 flags:# folder_id:flags.0?int peer:Peer top_msg_id:flags.1?int max_id:int still_unread_count:int pts:int pts_count:int = Update;
+ updateReadHistoryOutbox#2f2f21bf peer:Peer max_id:int pts:int pts_count:int = Update;
+ updateWebPage#7f891213 webpage:WebPage pts:int pts_count:int = Update;
+@@ -823,6 +824,14 @@ channelParticipantsContacts#bb6ae88d q:string = ChannelParticipantsFilter;
  channelParticipantsMentions#e04b5ceb flags:# q:flags.0?string top_msg_id:flags.1?int = ChannelParticipantsFilter;
  
  channels.channelParticipants#9ab0feaf count:int participants:Vector<ChannelParticipant> chats:Vector<Chat> users:Vector<User> = channels.ChannelParticipants;
@@ -50,7 +68,7 @@ index cb0bf5510..493e3b205 100644
  channels.channelParticipantsNotModified#f0173fe9 = channels.ChannelParticipants;
  
  channels.channelParticipant#dfb80317 participant:ChannelParticipant chats:Vector<Chat> users:Vector<User> = channels.ChannelParticipant;
-@@ -3028,6 +3036,10 @@ channels.reportAntiSpamFalsePositive#a850a693 channel:InputChannel msg_id:int =
+@@ -3028,6 +3037,10 @@ channels.reportAntiSpamFalsePositive#a850a693 channel:InputChannel msg_id:int =
  channels.toggleParticipantsHidden#6a6e7854 channel:InputChannel enabled:Bool = Updates;
  channels.updateColor#d8aa3671 flags:# for_profile:flags.1?true channel:InputChannel color:flags.2?int background_emoji_id:flags.0?long = Updates;
  channels.toggleViewForumAsMessages#9738bb15 channel:InputChannel enabled:Bool = Updates;
@@ -62,10 +80,10 @@ index cb0bf5510..493e3b205 100644
  channels.updateEmojiStatus#f0d3e6a8 channel:InputChannel emoji_status:EmojiStatus = Updates;
  channels.setBoostsToUnblockRestrictions#ad399cee channel:InputChannel boosts:int = Updates;
 diff --git a/td/telegram/MessageQueryManager.cpp b/td/telegram/MessageQueryManager.cpp
-index 477a5ce2d..a1317c9d3 100644
+index 477a5ce2d..0275efd87 100644
 --- a/td/telegram/MessageQueryManager.cpp
 +++ b/td/telegram/MessageQueryManager.cpp
-@@ -712,6 +712,145 @@ class SearchCallMessagesQuery final : public Td::ResultHandler {
+@@ -712,6 +712,138 @@ class SearchCallMessagesQuery final : public Td::ResultHandler {
    }
  };
  
@@ -167,14 +185,7 @@ index 477a5ce2d..a1317c9d3 100644
 +        chats = std::move(feed.chats_);
 +        messages = std::move(feed.messages_);
 +        count = narrow_cast<int32>(messages.size());
-+        if (feed.read_max_position_ != nullptr) {
-+          auto &read = *feed.read_max_position_;
-+          DialogId dialog_id(read.peer_);
-+          if (read.date_ > 0 && read.id_ > 0 && dialog_id.get_type() == DialogType::Channel) {
-+            read_position = td_api::make_object<td_api::mithkaFeedPosition>(read.date_, dialog_id.get(),
-+                                                                            MessageId(ServerMessageId(read.id_)).get());
-+          }
-+        }
++        read_position = MessageQueryManager::get_feed_position_object(feed.read_max_position_);
 +        MessageSearchOffset next;
 +        if (feed.min_position_) {
 +          next.date_ = feed.min_position_->date_;
@@ -211,10 +222,23 @@ index 477a5ce2d..a1317c9d3 100644
  class CheckSearchPostsFloodQuery final : public Td::ResultHandler {
    Promise<td_api::object_ptr<td_api::publicPostSearchLimits>> promise_;
  
-@@ -3847,6 +3986,24 @@ void MessageQueryManager::on_get_call_messages(MessageId from_message_id, int32
+@@ -3847,6 +3979,37 @@ void MessageQueryManager::on_get_call_messages(MessageId from_message_id, int32
    promise.set_value(td_->messages_manager_->get_found_messages_object(found_messages, "on_get_call_messages"));
  }
  
++td_api::object_ptr<td_api::mithkaFeedPosition> MessageQueryManager::get_feed_position_object(
++    const telegram_api::object_ptr<telegram_api::feedPosition> &position) {
++  if (position == nullptr || position->date_ <= 0 || position->id_ <= 0) {
++    return nullptr;
++  }
++  DialogId dialog_id(position->peer_);
++  if (dialog_id.get_type() != DialogType::Channel) {
++    return nullptr;
++  }
++  return td_api::make_object<td_api::mithkaFeedPosition>(position->date_, dialog_id.get(),
++                                                         MessageId(ServerMessageId(position->id_)).get());
++}
++
 +void MessageQueryManager::read_news_feed(td_api::object_ptr<td_api::mithkaFeedPosition> position,
 +                                         Promise<Unit> promise) {
 +  if (position == nullptr || position->date_ <= 0 || DialogId(position->chat_id_).get_type() != DialogType::Channel ||
@@ -237,13 +261,16 @@ index 477a5ce2d..a1317c9d3 100644
      const string &query, Promise<td_api::object_ptr<td_api::publicPostSearchLimits>> promise) {
    td_->create_handler<CheckSearchPostsFloodQuery>(std::move(promise))->send(query);
 diff --git a/td/telegram/MessageQueryManager.h b/td/telegram/MessageQueryManager.h
-index 22510ae54..20351d78e 100644
+index 22510ae54..d4f1c38b8 100644
 --- a/td/telegram/MessageQueryManager.h
 +++ b/td/telegram/MessageQueryManager.h
-@@ -174,6 +174,11 @@ class MessageQueryManager final : public Actor {
+@@ -174,6 +174,14 @@ class MessageQueryManager final : public Actor {
  
    void update_call_message_count_by_index(DialogId dialog_id, int diff, int32 index_mask);
  
++  static td_api::object_ptr<td_api::mithkaFeedPosition> get_feed_position_object(
++      const telegram_api::object_ptr<telegram_api::feedPosition> &position);
++
 +  void read_news_feed(td_api::object_ptr<td_api::mithkaFeedPosition> position, Promise<Unit> promise);
 +
 +  void get_news_feed(bool for_you, const string &offset, int32 limit,
@@ -291,3 +318,37 @@ index ad80988d0..f2f35908d 100644
    void on_request(uint64 id, td_api::getPublicPostSearchLimits &request);
  
    void on_request(uint64 id, td_api::searchPublicPosts &request);
+diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
+index b2e1b27e6..71ae52824 100644
+--- a/td/telegram/UpdatesManager.cpp
++++ b/td/telegram/UpdatesManager.cpp
+@@ -3892,6 +3892,16 @@ void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateChat> update, P
+   promise.set_value(Unit());
+ }
+ 
++void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateReadFeed> update, Promise<Unit> &&promise) {
++  if (update->filter_id_ == 0) {
++    auto position = MessageQueryManager::get_feed_position_object(update->max_position_);
++    if (position != nullptr) {
++      send_closure(G()->td(), &Td::send_update, td_api::make_object<td_api::updateMithkaNewsFeedRead>(std::move(position)));
++    }
++  }
++  promise.set_value(Unit());
++}
++
+ void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateReadChannelInbox> update, Promise<Unit> &&promise) {
+   td_->messages_manager_->on_update_read_channel_inbox(std::move(update));
+   promise.set_value(Unit());
+diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
+index abd6f6534..f69063228 100644
+--- a/td/telegram/UpdatesManager.h
++++ b/td/telegram/UpdatesManager.h
+@@ -593,6 +593,8 @@ class UpdatesManager final : public Actor {
+   void on_update(tl_object_ptr<telegram_api::updateChat> update, Promise<Unit> &&promise);
+ 
+   void on_update(tl_object_ptr<telegram_api::updateNewChannelMessage> update, Promise<Unit> &&promise);
++  void on_update(tl_object_ptr<telegram_api::updateReadFeed> update, Promise<Unit> &&promise);
++
+   void on_update(tl_object_ptr<telegram_api::updateReadChannelInbox> update, Promise<Unit> &&promise);
+   void on_update(tl_object_ptr<telegram_api::updateReadChannelOutbox> update, Promise<Unit> &&promise);
+   void on_update(tl_object_ptr<telegram_api::updateChannelReadMessagesContents> update, Promise<Unit> &&promise);
