@@ -1,8 +1,21 @@
 diff --git a/td/generate/scheme/td_api.tl b/td/generate/scheme/td_api.tl
-index 3da83fec8..ffeac7ebb 100644
+index 3da83fec8..c7fc92aca 100644
 --- a/td/generate/scheme/td_api.tl
 +++ b/td/generate/scheme/td_api.tl
-@@ -13458,6 +13458,12 @@ searchCallMessages offset:string limit:int32 only_missed:Bool = FoundMessages;
+@@ -3985,6 +3985,12 @@ foundMessages total_count:int32 messages:vector<message> next_offset:string = Fo
+ //@next_from_message_id The offset for the next request. If 0, there are no more results
+ foundChatMessages total_count:int32 messages:vector<message> next_from_message_id:int53 = FoundChatMessages;
+ 
++//@description Describes a channel post position in Telegram's Following feed @date Unix time of the post @chat_id Channel identifier @message_id TDLib message identifier
++mithkaFeedPosition date:int32 chat_id:int53 message_id:int53 = MithkaFeedPosition;
++
++//@description A page from a Telegram feed @total_count Number of items in the returned batch @messages Posts in feed order @next_offset Offset of the next Following page @read_position Newest read Following position; may be null
++mithkaNewsFeed total_count:int32 messages:vector<message> next_offset:string read_position:mithkaFeedPosition = MithkaNewsFeed;
++
+ //@description Contains a list of messages found by a public post search
+ //@messages List of found public posts
+ //@next_offset The offset for the next request. If empty, then there are no more results
+@@ -13458,6 +13464,15 @@ searchCallMessages offset:string limit:int32 only_missed:Bool = FoundMessages;
  //@limit The maximum number of messages to be returned; up to 100
  searchOutgoingDocumentMessages query:string limit:int32 = FoundMessages;
  
@@ -10,13 +23,16 @@ index 3da83fec8..ffeac7ebb 100644
 +//@for_you Pass true for recommendations, false for followed channels
 +//@offset For followed channels, the next_offset returned by the preceding request, or an empty string to start
 +//@limit Maximum number of feed items to request; 1-100
-+getMithkaNewsFeed for_you:Bool offset:string limit:int32 = FoundMessages;
++getMithkaNewsFeed for_you:Bool offset:string limit:int32 = MithkaNewsFeed;
++
++//@description Advances the read position in Telegram's Following feed @position Newest channel post visible to the user
++readMithkaNewsFeed position:mithkaFeedPosition = Ok;
 +
  //@description Checks public post search limits without actually performing the search @query Query that will be searched for
  getPublicPostSearchLimits query:string = PublicPostSearchLimits;
  
 diff --git a/td/generate/scheme/telegram_api.tl b/td/generate/scheme/telegram_api.tl
-index cb0bf5510..99f6dffd3 100644
+index cb0bf5510..493e3b205 100644
 --- a/td/generate/scheme/telegram_api.tl
 +++ b/td/generate/scheme/telegram_api.tl
 @@ -823,6 +823,14 @@ channelParticipantsContacts#bb6ae88d q:string = ChannelParticipantsFilter;
@@ -34,30 +50,59 @@ index cb0bf5510..99f6dffd3 100644
  channels.channelParticipantsNotModified#f0173fe9 = channels.ChannelParticipants;
  
  channels.channelParticipant#dfb80317 participant:ChannelParticipant chats:Vector<Chat> users:Vector<User> = channels.ChannelParticipant;
-@@ -3028,6 +3036,9 @@ channels.reportAntiSpamFalsePositive#a850a693 channel:InputChannel msg_id:int =
+@@ -3028,6 +3036,10 @@ channels.reportAntiSpamFalsePositive#a850a693 channel:InputChannel msg_id:int =
  channels.toggleParticipantsHidden#6a6e7854 channel:InputChannel enabled:Bool = Updates;
  channels.updateColor#d8aa3671 flags:# for_profile:flags.1?true channel:InputChannel color:flags.2?int background_emoji_id:flags.0?long = Updates;
  channels.toggleViewForumAsMessages#9738bb15 channel:InputChannel enabled:Bool = Updates;
 +feed.getFeed#7e76d7d3 flags:# offset_to_max_read:flags.3?true filter_id:int offset_position:flags.0?FeedPosition add_offset:int limit:int max_position:flags.1?FeedPosition min_position:flags.2?FeedPosition hash:long = feed.FeedMessages;
++feed.readFeed#b436c1ff filter_id:int max_position:FeedPosition = Updates;
 +feed.getForYou#33b8e5eb flags:# query:flags.0?string limit:int = feed.ForYouFeed;
 +
  channels.getChannelRecommendations#25a71742 flags:# channel:flags.0?InputChannel = messages.Chats;
  channels.updateEmojiStatus#f0d3e6a8 channel:InputChannel emoji_status:EmojiStatus = Updates;
  channels.setBoostsToUnblockRestrictions#ad399cee channel:InputChannel boosts:int = Updates;
 diff --git a/td/telegram/MessageQueryManager.cpp b/td/telegram/MessageQueryManager.cpp
-index 477a5ce2d..b9c1223e2 100644
+index 477a5ce2d..a1317c9d3 100644
 --- a/td/telegram/MessageQueryManager.cpp
 +++ b/td/telegram/MessageQueryManager.cpp
-@@ -712,6 +712,107 @@ class SearchCallMessagesQuery final : public Td::ResultHandler {
+@@ -712,6 +712,145 @@ class SearchCallMessagesQuery final : public Td::ResultHandler {
    }
  };
  
++class ReadNewsFeedQuery final : public Td::ResultHandler {
++  Promise<Unit> promise_;
++
++ public:
++  explicit ReadNewsFeedQuery(Promise<Unit> promise) : promise_(std::move(promise)) {
++  }
++
++  void send(int32 date, ChannelId channel_id, MessageId message_id) {
++    auto position = telegram_api::make_object<telegram_api::feedPosition>(
++        date, telegram_api::make_object<telegram_api::peerChannel>(channel_id.get()),
++        message_id.get_server_message_id().get());
++    send_query(G()->net_query_creator().create(telegram_api::feed_readFeed(0, std::move(position))));
++  }
++
++  void on_result(BufferSlice packet) final {
++    auto result = fetch_result<telegram_api::feed_readFeed>(packet);
++    if (result.is_error()) {
++      return on_error(result.move_as_error());
++    }
++    td_->updates_manager_->on_get_updates(result.move_as_ok(), std::move(promise_));
++  }
++
++  void on_error(Status status) final {
++    promise_.set_error(std::move(status));
++  }
++};
++
 +class GetNewsFeedQuery final : public Td::ResultHandler {
-+  Promise<td_api::object_ptr<td_api::foundMessages>> promise_;
++  Promise<td_api::object_ptr<td_api::mithkaNewsFeed>> promise_;
 +  bool for_you_ = false;
 +
 + public:
-+  explicit GetNewsFeedQuery(Promise<td_api::object_ptr<td_api::foundMessages>> promise) : promise_(std::move(promise)) {
++  explicit GetNewsFeedQuery(Promise<td_api::object_ptr<td_api::mithkaNewsFeed>> promise)
++      : promise_(std::move(promise)) {
 +  }
 +
 +  void send(bool for_you, const string &offset, int32 limit) {
@@ -85,6 +130,7 @@ index 477a5ce2d..b9c1223e2 100644
 +    vector<telegram_api::object_ptr<telegram_api::Chat>> chats;
 +    vector<telegram_api::object_ptr<telegram_api::User>> users;
 +    string next_offset;
++    td_api::object_ptr<td_api::mithkaFeedPosition> read_position;
 +    int32 count = 0;
 +    if (for_you_) {
 +      auto result = fetch_result<telegram_api::feed_getForYou>(packet);
@@ -121,6 +167,14 @@ index 477a5ce2d..b9c1223e2 100644
 +        chats = std::move(feed.chats_);
 +        messages = std::move(feed.messages_);
 +        count = narrow_cast<int32>(messages.size());
++        if (feed.read_max_position_ != nullptr) {
++          auto &read = *feed.read_max_position_;
++          DialogId dialog_id(read.peer_);
++          if (read.date_ > 0 && read.id_ > 0 && dialog_id.get_type() == DialogType::Channel) {
++            read_position = td_api::make_object<td_api::mithkaFeedPosition>(read.date_, dialog_id.get(),
++                                                                            MessageId(ServerMessageId(read.id_)).get());
++          }
++        }
 +        MessageSearchOffset next;
 +        if (feed.min_position_) {
 +          next.date_ = feed.min_position_->date_;
@@ -145,7 +199,8 @@ index 477a5ce2d..b9c1223e2 100644
 +        posts.push_back(std::move(post));
 +      }
 +    }
-+    promise_.set_value(td_api::make_object<td_api::foundMessages>(count, std::move(posts), std::move(next_offset)));
++    promise_.set_value(td_api::make_object<td_api::mithkaNewsFeed>(count, std::move(posts), std::move(next_offset),
++                                                                   std::move(read_position)));
 +  }
 +
 +  void on_error(Status error) final {
@@ -156,12 +211,22 @@ index 477a5ce2d..b9c1223e2 100644
  class CheckSearchPostsFloodQuery final : public Td::ResultHandler {
    Promise<td_api::object_ptr<td_api::publicPostSearchLimits>> promise_;
  
-@@ -3847,6 +3948,14 @@ void MessageQueryManager::on_get_call_messages(MessageId from_message_id, int32
+@@ -3847,6 +3986,24 @@ void MessageQueryManager::on_get_call_messages(MessageId from_message_id, int32
    promise.set_value(td_->messages_manager_->get_found_messages_object(found_messages, "on_get_call_messages"));
  }
  
++void MessageQueryManager::read_news_feed(td_api::object_ptr<td_api::mithkaFeedPosition> position,
++                                         Promise<Unit> promise) {
++  if (position == nullptr || position->date_ <= 0 || DialogId(position->chat_id_).get_type() != DialogType::Channel ||
++      !MessageId(position->message_id_).is_server()) {
++    return promise.set_error(400, "Invalid feed read position");
++  }
++  td_->create_handler<ReadNewsFeedQuery>(std::move(promise))
++      ->send(position->date_, DialogId(position->chat_id_).get_channel_id(), MessageId(position->message_id_));
++}
++
 +void MessageQueryManager::get_news_feed(bool for_you, const string &offset, int32 limit,
-+                                        Promise<td_api::object_ptr<td_api::foundMessages>> promise) {
++                                        Promise<td_api::object_ptr<td_api::mithkaNewsFeed>> promise) {
 +  if (limit < 1 || limit > 100 || (for_you && !offset.empty())) {
 +    return promise.set_error(400, "Invalid feed parameters");
 +  }
@@ -172,27 +237,35 @@ index 477a5ce2d..b9c1223e2 100644
      const string &query, Promise<td_api::object_ptr<td_api::publicPostSearchLimits>> promise) {
    td_->create_handler<CheckSearchPostsFloodQuery>(std::move(promise))->send(query);
 diff --git a/td/telegram/MessageQueryManager.h b/td/telegram/MessageQueryManager.h
-index 22510ae54..26dc7d89d 100644
+index 22510ae54..20351d78e 100644
 --- a/td/telegram/MessageQueryManager.h
 +++ b/td/telegram/MessageQueryManager.h
-@@ -174,6 +174,9 @@ class MessageQueryManager final : public Actor {
+@@ -174,6 +174,11 @@ class MessageQueryManager final : public Actor {
  
    void update_call_message_count_by_index(DialogId dialog_id, int diff, int32 index_mask);
  
++  void read_news_feed(td_api::object_ptr<td_api::mithkaFeedPosition> position, Promise<Unit> promise);
++
 +  void get_news_feed(bool for_you, const string &offset, int32 limit,
-+                     Promise<td_api::object_ptr<td_api::foundMessages>> promise);
++                     Promise<td_api::object_ptr<td_api::mithkaNewsFeed>> promise);
 +
    void check_search_posts_flood(const string &query,
                                  Promise<td_api::object_ptr<td_api::publicPostSearchLimits>> promise);
  
 diff --git a/td/telegram/Requests.cpp b/td/telegram/Requests.cpp
-index f06731746..f1035aaba 100644
+index f06731746..be5260ecc 100644
 --- a/td/telegram/Requests.cpp
 +++ b/td/telegram/Requests.cpp
-@@ -3882,6 +3882,13 @@ void Requests::on_request(uint64 id, td_api::searchOutgoingDocumentMessages &req
+@@ -3882,6 +3882,19 @@ void Requests::on_request(uint64 id, td_api::searchOutgoingDocumentMessages &req
    td_->message_query_manager_->search_outgoing_document_messages(request.query_, request.limit_, std::move(promise));
  }
  
++void Requests::on_request(uint64 id, td_api::readMithkaNewsFeed &request) {
++  CHECK_IS_USER();
++  CREATE_OK_REQUEST_PROMISE();
++  td_->message_query_manager_->read_news_feed(std::move(request.position_), std::move(promise));
++}
++
 +void Requests::on_request(uint64 id, td_api::getMithkaNewsFeed &request) {
 +  CHECK_IS_USER();
 +  CLEAN_INPUT_STRING(request.offset_);
@@ -204,13 +277,15 @@ index f06731746..f1035aaba 100644
    CHECK_IS_USER();
    CLEAN_INPUT_STRING(request.query_);
 diff --git a/td/telegram/Requests.h b/td/telegram/Requests.h
-index ad80988d0..9cecac215 100644
+index ad80988d0..f2f35908d 100644
 --- a/td/telegram/Requests.h
 +++ b/td/telegram/Requests.h
-@@ -588,6 +588,8 @@ class Requests {
+@@ -588,6 +588,10 @@ class Requests {
  
    void on_request(uint64 id, td_api::searchOutgoingDocumentMessages &request);
  
++  void on_request(uint64 id, td_api::readMithkaNewsFeed &request);
++
 +  void on_request(uint64 id, td_api::getMithkaNewsFeed &request);
 +
    void on_request(uint64 id, td_api::getPublicPostSearchLimits &request);
