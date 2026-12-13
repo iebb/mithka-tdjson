@@ -9,9 +9,10 @@ from pathlib import Path
 
 
 UNITS = {
-    "FileDownloadManager.cpp", "FileDownloader.cpp", "FileLoaderUtils.cpp",
-    "FileUploadManager.cpp", "FileUploader.cpp", "td_json_client.cpp",
-    "Requests.cpp", "ThemeManager.cpp",
+    "ConfigManager.cpp", "FileDownloadManager.cpp", "FileDownloader.cpp",
+    "FileLoaderUtils.cpp", "FileUploadManager.cpp", "FileUploader.cpp",
+    "Session.cpp", "SessionProxy.cpp", "td_json_client.cpp", "Requests.cpp",
+    "ThemeManager.cpp",
 }
 
 

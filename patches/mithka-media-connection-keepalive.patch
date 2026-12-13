@@ -1,0 +1,87 @@
+diff --git a/td/telegram/ConfigManager.cpp b/td/telegram/ConfigManager.cpp
+index f5214ca..b350663 100644
+--- a/td/telegram/ConfigManager.cpp
++++ b/td/telegram/ConfigManager.cpp
+@@ -459,7 +459,8 @@ static ActorOwn<> get_full_config(DcOption option, Promise<tl_object_ptr<telegra
+       session_ = create_actor<Session>(
+           "ConfigSession", std::move(session_callback), std::move(auth_data), raw_dc_id, int_dc_id,
+           false /*is_primary*/, false /*is_main*/, true /*use_pfs*/, false /*persist_tmp_auth_key*/, false /*is_cdn*/,
+-          false /*need_destroy_auth_key*/, mtproto::AuthKey(), std::vector<mtproto::ServerSalt>());
++          false /*is_media*/, false /*need_destroy_auth_key*/, mtproto::AuthKey(),
++          std::vector<mtproto::ServerSalt>());
+       auto query = G()->net_query_creator().create_unauth(telegram_api::help_getConfig(), DcId::empty());
+       query->total_timeout_limit_ = 60 * 60 * 24;
+       query->set_callback(actor_shared(this));
+diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
+index 9665843..4c7cbae 100644
+--- a/td/telegram/net/Session.cpp
++++ b/td/telegram/net/Session.cpp
+@@ -228,7 +228,7 @@ bool Session::PendingQueries::empty() const {
+ 
+ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data, int32 raw_dc_id,
+                  int32 dc_id, bool is_primary, bool is_main, bool use_pfs, bool persist_tmp_auth_key, bool is_cdn,
+-                 bool need_destroy_auth_key, const mtproto::AuthKey &tmp_auth_key,
++                 bool is_media, bool need_destroy_auth_key, const mtproto::AuthKey &tmp_auth_key,
+                  const vector<mtproto::ServerSalt> &server_salts)
+     : raw_dc_id_(raw_dc_id)
+     , dc_id_(dc_id)
+@@ -236,6 +236,7 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
+     , is_main_(is_main)
+     , persist_tmp_auth_key_(use_pfs && persist_tmp_auth_key)
+     , is_cdn_(is_cdn)
++    , is_media_(is_media)
+     , need_destroy_auth_key_(need_destroy_auth_key) {
+   VLOG(dc) << "Start connection " << tag("need_destroy_auth_key", need_destroy_auth_key_);
+   if (need_destroy_auth_key_) {
+@@ -879,7 +880,16 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
+     LOG(DEBUG) << "Drop result to " << message_id << tag("original_size", original_size)
+                << tag("response_tl", format::as_hex(response_tl_id));
+ 
+-    if (original_size > 16 * 1024) {
++    if (original_size > 16 * 1024 && !is_media_) {
++      // Mithka: a cancelled media part is a whole 1 MiB answer, so the first
++      // part dropped by a seek already exceeds the 256 KiB limit and closes
++      // the media connection. Reconnecting marks the remaining queries unknown
++      // and makes the server resend those answers (msgs_state_req followed by
++      // resend_answer); the resends are dropped again and close the connection
++      // again. Every seek then costs several seconds of teardown instead of one
++      // part latency, and the resent parts are pure wasted traffic.
++      // Media sessions let abandoned answers drain instead. They are bounded by
++      // the per-file in-flight part window, so the waste cannot run away.
+       dropped_size_ += original_size;
+       if (dropped_size_ > (256 * 1024)) {
+         auto dropped_size = dropped_size_;
+diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
+index 2c3eb9f..b402751 100644
+--- a/td/telegram/net/Session.h
++++ b/td/telegram/net/Session.h
+@@ -67,7 +67,7 @@ class Session final
+   };
+ 
+   Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data, int32 raw_dc_id, int32 dc_id,
+-          bool is_primary, bool is_main, bool use_pfs, bool persist_tmp_auth_key, bool is_cdn,
++          bool is_primary, bool is_main, bool use_pfs, bool persist_tmp_auth_key, bool is_cdn, bool is_media,
+           bool need_destroy_auth_key, const mtproto::AuthKey &tmp_auth_key,
+           const vector<mtproto::ServerSalt> &server_salts);
+ 
+@@ -115,6 +115,7 @@ class Session final
+   const bool is_main_;     // true only for the primary Session(s) to the main DC
+   const bool persist_tmp_auth_key_;
+   const bool is_cdn_;
++  const bool is_media_;  // true for the upload/download session groups
+   const bool need_destroy_auth_key_;
+   bool was_on_network_ = false;
+   bool network_flag_ = false;
+diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
+index 0b9e2b1..152db58 100644
+--- a/td/telegram/net/SessionProxy.cpp
++++ b/td/telegram/net/SessionProxy.cpp
+@@ -243,7 +243,7 @@ void SessionProxy::open_session(bool force) {
+   session_ = create_actor<Session>(
+       name,
+       make_unique<SessionCallback>(actor_shared(this, session_generation_), dc_id, allow_media_only_, is_media_, hash),
+-      auth_data_, raw_dc_id, int_dc_id, is_primary_, is_main_, use_pfs_, persist_tmp_auth_key_, is_cdn_,
++      auth_data_, raw_dc_id, int_dc_id, is_primary_, is_main_, use_pfs_, persist_tmp_auth_key_, is_cdn_, is_media_,
+       need_destroy_auth_key_, tmp_auth_key_, server_salts_);
+ }
+ 
